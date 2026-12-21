@@ -1,0 +1,79 @@
+# pg-tenancy
+
+One PostgreSQL database per tenant, for Node. Inspired by [Tenancy for Laravel](https://tenancyforlaravel.com).
+
+[En español](README.es.md)
+
+It creates a database for each of your clients, keeps them all up to date, shares a limited number of connections among them, and makes sure one is never opened as another. It does not know about web frameworks: you tell it which tenant, it gives you their database.
+
+> Version 0.1: it is used by one real project, but the API may still change.
+
+```js
+import { slugFromHost, Tenancy } from 'pg-tenancy'
+
+const tenancy = await Tenancy.open({
+    server: { host: 'localhost', user: 'app', password: '…' }, // has to be able to create databases
+    name: 'shop',                                              // central: shop — tenants: shop_acme, shop_globex…
+    central: ['CREATE TABLE plans (name text)'],
+    tenant: ['CREATE TABLE sales (id uuid PRIMARY KEY, total_cents int NOT NULL)'],
+})
+
+const acme = await tenancy.create({ slug: 'acme' })            // creates shop_acme and runs its steps
+await tenancy.run(acme, (db) => db.all('SELECT * FROM sales')) // a transaction in shop_acme
+
+// In a request to acme.example.com:
+const tenant = await tenancy.findBySlug(slugFromHost(request.headers.host, 'example.com') ?? '')
+```
+
+Try it with nothing but PostgreSQL installed: `npm install && npm run example`.
+
+## What it takes care of
+
+- **Databases are created and updated by themselves.** Steps run once per database, in order, each one whole or not at all. Call `prepareAll()` when your program starts: it also finishes what a crash cut off.
+- **One that fails does not stop the others.** The tenant is kept, with `state: 'failed'` and a `problem` you can show. `prepare(id)` tries again.
+- **Tenants never mix.** A connection belongs to one database for its whole life, and each database knows whose it is. A backup restored in the wrong place is refused (`foreign`), not read.
+- **A lost database is never replaced by an empty one.** It is reported as `lost`, so someone looks for the backup.
+- **Connections do not run out.** `maxConnections` counts every database together. When all are taken, the one unused for longest is closed and the rest wait their turn.
+
+## API
+
+| | |
+| --- | --- |
+| `Tenancy.open(options)` | Prepares the central database. Throws if it can't |
+| `tenancy.create({ id?, slug })` | A new tenant with its database. Sending the same `id` again does no harm |
+| `tenancy.register(db, { id, slug })` | The same inside your own change to the central database. Then call `prepare(id)` |
+| `tenancy.prepare(id)` / `prepareAll()` | Brings one, or everyone who is behind, up to date |
+| `tenancy.run(tenant, work)` | Works in their database, in a transaction. Refuses if it is suspended or not ready |
+| `tenancy.inspect(tenant, work)` | The same without refusing, to look at what is wrong |
+| `tenancy.central(work)` | Works in the central database, in a transaction |
+| `tenancy.find(id)` / `findBySlug(slug)` / `list()` | `{ id, slug, database, state, problem, version, isSuspended, createdAt }` |
+| `tenancy.setSuspended(id, yes)` | Closes or opens the door without touching the data |
+| `tenancy.close()` | Hangs up. Close your server first |
+| `slugFromHost(host, domain)` | `'acme'` for `acme.example.com:8080`, or `null` |
+
+`work` receives a `db` with `all(sql, ...values)`, `get(sql, ...values)`, `run(sql, ...values)` and the `client` from [pg](https://node-postgres.com).
+
+Other options: `maxConnections` (60), `prepareAtOnce` (4) and `onPrepared(tenant, error?)`, to keep a record or warn someone.
+
+What is refused is a `TenancyError` with a `code`: `busy`, `not_found`, `slug_taken`, `slug_changed`, `slug_invalid`, `suspended` or `not_ready`. A `problem` has a `code`: `lost`, `foreign`, `occupied`, `too_new` or `failed`, the last one with PostgreSQL's own code in `cause`.
+
+For your tests, `startPostgres(folder)` from `pg-tenancy/testing` runs a throwaway PostgreSQL. It needs `initdb` and `pg_ctl`, on Mac or Linux.
+
+## Good to know
+
+- Never edit a step that was released: add another one. A step can also be a function that receives `db`.
+- Steps run in a transaction, so `CREATE INDEX CONCURRENTLY` does not work in them.
+- It keeps its own tables in a schema called `tenancy`. Your tables can reference `tenancy.tenants (id)` in the central database.
+- Do not call `run` inside another `run` or `central`: each one needs its own connection, and with many at once they could end up waiting for each other.
+- Queries are cut after 15 seconds. Steps are not.
+- PostgreSQL allows 100 connections by default. With several copies of your program, share them out with `maxConnections`.
+
+## What it does not do yet
+
+Backups, deleting tenants, one PostgreSQL user per tenant, and tenants spread over several servers.
+
+## Developing
+
+`npm test` starts and removes its own PostgreSQL. `npm run mutate` changes the code on purpose to see if some test notices.
+
+MIT

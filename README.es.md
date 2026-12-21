@@ -1,0 +1,79 @@
+# pg-tenancy
+
+Una base PostgreSQL por cliente, para Node. Inspirado en [Tenancy for Laravel](https://tenancyforlaravel.com).
+
+[In English](README.md)
+
+Crea una base para cada cliente, las mantiene todas al día, reparte entre ellas un número limitado de conexiones y cuida que nunca se abra una por otra. No depende de ningún framework web: tú le dices qué cliente es y te da su base.
+
+> Versión 0.1: la usa un proyecto real, pero la forma de usarla todavía puede cambiar.
+
+```js
+import { slugFromHost, Tenancy } from 'pg-tenancy'
+
+const tenancy = await Tenancy.open({
+    server: { host: 'localhost', user: 'app', password: '…' }, // tiene que poder crear bases
+    name: 'tienda',                                            // central: tienda; clientes: tienda_acme, tienda_globex…
+    central: ['CREATE TABLE planes (nombre text)'],
+    tenant: ['CREATE TABLE ventas (id uuid PRIMARY KEY, total_centimos int NOT NULL)'],
+})
+
+const acme = await tenancy.create({ slug: 'acme' })              // crea tienda_acme y corre sus pasos
+await tenancy.run(acme, (db) => db.all('SELECT * FROM ventas'))  // una transacción en tienda_acme
+
+// En un pedido a acme.ejemplo.com:
+const cliente = await tenancy.findBySlug(slugFromHost(request.headers.host, 'ejemplo.com') ?? '')
+```
+
+Para probarlo solo hace falta tener PostgreSQL instalado: `npm install && npm run example`.
+
+## De qué se encarga
+
+- **Las bases se crean y se actualizan solas.** Cada paso corre una vez por base, en orden, y ocurre entero o no ocurre. Llama a `prepareAll()` al arrancar: también termina lo que un corte dejó a medias.
+- **Una que falla no detiene a las demás.** El cliente se conserva, con `state: 'failed'` y un `problem` que puedes mostrar. `prepare(id)` lo intenta otra vez.
+- **Los clientes nunca se mezclan.** Una conexión es de una sola base toda su vida, y cada base sabe de quién es. Un respaldo restaurado en el lugar equivocado se rechaza (`foreign`) sin leerlo.
+- **Una base perdida nunca se reemplaza por una vacía.** Se avisa como `lost`, para que alguien busque el respaldo.
+- **Las conexiones no se agotan.** `maxConnections` cuenta las de todas las bases juntas. Si están ocupadas, se cierra la que lleva más tiempo sin uso y el resto espera su turno.
+
+## Referencia
+
+| | |
+| --- | --- |
+| `Tenancy.open(opciones)` | Prepara la base central. Falla si no puede |
+| `tenancy.create({ id?, slug })` | Un cliente nuevo con su base. Mandar otra vez el mismo `id` no hace daño |
+| `tenancy.register(db, { id, slug })` | Lo mismo dentro de tu propio cambio en la base central. Después llama a `prepare(id)` |
+| `tenancy.prepare(id)` / `prepareAll()` | Pone al día a uno, o a todos los atrasados |
+| `tenancy.run(cliente, trabajo)` | Trabaja en su base, en una transacción. Se niega si está suspendido o no está listo |
+| `tenancy.inspect(cliente, trabajo)` | Lo mismo sin negarse, para mirar qué anda mal |
+| `tenancy.central(trabajo)` | Trabaja en la base central, en una transacción |
+| `tenancy.find(id)` / `findBySlug(slug)` / `list()` | `{ id, slug, database, state, problem, version, isSuspended, createdAt }` |
+| `tenancy.setSuspended(id, sí)` | Cierra o abre la puerta sin tocar los datos |
+| `tenancy.close()` | Cuelga. Cierra antes tu servidor |
+| `slugFromHost(host, dominio)` | `'acme'` para `acme.ejemplo.com:8080`, o `null` |
+
+El trabajo recibe un `db` con `all(sql, ...valores)`, `get(sql, ...valores)`, `run(sql, ...valores)` y el `client` de [pg](https://node-postgres.com).
+
+Otras opciones: `maxConnections` (60), `prepareAtOnce` (4) y `onPrepared(cliente, error?)`, para dejar registro o avisar a alguien.
+
+Lo que se rechaza es un `TenancyError` con su `code`: `busy`, `not_found`, `slug_taken`, `slug_changed`, `slug_invalid`, `suspended` o `not_ready`. Un `problem` tiene `code`: `lost`, `foreign`, `occupied`, `too_new` o `failed`; este último trae en `cause` el código de PostgreSQL.
+
+Para tus pruebas, `startPostgres(carpeta)` de `pg-tenancy/testing` levanta un PostgreSQL desechable. Necesita `initdb` y `pg_ctl`, en Mac o Linux.
+
+## Conviene saber
+
+- Un paso publicado no se edita: se agrega otro. También puede ser una función que recibe `db`.
+- Los pasos corren en una transacción, así que `CREATE INDEX CONCURRENTLY` no funciona en ellos.
+- Guarda sus tablas en un esquema llamado `tenancy`. En la base central, las tuyas pueden apuntar a `tenancy.tenants (id)`.
+- No llames a `run` dentro de otro `run` o `central`: cada uno necesita su conexión y, con muchos a la vez, podrían quedarse esperándose.
+- Las consultas se cortan a los 15 segundos. Los pasos no.
+- PostgreSQL permite 100 conexiones si no se cambia. Con varias copias de tu programa, repártelas con `maxConnections`.
+
+## Lo que todavía no hace
+
+Respaldos, borrar clientes, un usuario de PostgreSQL por cliente y clientes repartidos en varios servidores.
+
+## Desarrollarlo
+
+`npm test` levanta y borra su propio PostgreSQL. `npm run mutate` cambia el código a propósito para ver si alguna prueba se da cuenta.
+
+MIT

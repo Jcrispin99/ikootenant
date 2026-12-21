@@ -1,0 +1,5 @@
+{
+    "testRunner": "vitest", "plugins": ["@stryker-mutator/vitest-runner"], "mutate": ["src/**/*.ts", "!src/testing.ts"],
+    "coverageAnalysis": "perTest", "reporters": ["json"], "jsonReporter": { "fileName": "coverage/mutation.json" },
+    "tempDirName": "coverage/stryker", "ignorePatterns": ["dist", "data", "coverage"], "concurrency": 5, "timeoutMS": 4000
+}

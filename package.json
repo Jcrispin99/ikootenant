@@ -1,0 +1,33 @@
+{
+    "name": "pg-tenancy",
+    "version": "0.1.0",
+    "description": "One PostgreSQL database per tenant for Node: creates them, keeps them up to date, shares the connections and never mixes them up.",
+    "keywords": ["postgres", "multitenancy", "multi-tenant", "tenancy", "saas", "database-per-tenant", "migrations"],
+    "license": "MIT",
+    "private": true,
+    "type": "module",
+    "engines": { "node": ">=22" },
+    "exports": {
+        ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+        "./testing": { "types": "./dist/testing.d.ts", "default": "./dist/testing.js" }
+    },
+    "files": ["dist", "README.es.md"],
+    "scripts": {
+        "build": "rm -rf dist && tsc -p tsconfig.build.json",
+        "prepack": "npm run build",
+        "test": "vitest run",
+        "types": "tsc -p . --noEmit",
+        "coverage": "vitest run --coverage",
+        "mutate": "stryker run",
+        "example": "npm run build && node example/server.js"
+    },
+    "dependencies": { "@types/pg": "^8.23.1", "pg": "^8.23.1" },
+    "devDependencies": {
+        "@stryker-mutator/core": "^10.2.0",
+        "@stryker-mutator/vitest-runner": "^10.2.0",
+        "@types/node": "^22.10.0",
+        "@vitest/coverage-v8": "^5.1.2",
+        "typescript": "~5.9.3",
+        "vitest": "^5.1.2"
+    }
+}
