@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { ClientConfig } from 'pg'
+import { allowWrites, backUp, dropDatabase, renameDatabase, restoreInto, stopWrites } from './backups.js'
 import { Connections, inDatabase, type Db } from './connections.js'
 import { claim, createDatabase, databaseExists, openOwn, upgrade, type Step } from './databases.js'
 import { DatabaseProblem, problem as problemFor, problemOf, TenancyError, type Problem } from './errors.js'
@@ -18,6 +19,13 @@ export interface Tenant {
     version: number
     isSuspended: boolean
     createdAt: Date
+}
+
+/** One that is no longer with us. Its slug stays taken, so nobody is mistaken for it. */
+export interface RemovedTenant extends Pick<Tenant, 'id' | 'slug' | 'database'> {
+    /** Where its last backup is; null if it never had a database. */
+    backup: string | null
+    removedAt: Date
 }
 
 export interface TenancyOptions {
@@ -48,7 +56,12 @@ const REGISTRY: readonly Step[] = [
         version integer NOT NULL DEFAULT 0, problem jsonb, is_suspended boolean NOT NULL DEFAULT false,
         created_at timestamptz NOT NULL DEFAULT now()
     )`,
+    'ALTER TABLE tenancy.tenants ADD COLUMN removed_at timestamptz, ADD COLUMN backup text',
 ]
+
+interface RemovedRow extends Omit<RemovedTenant, 'removedAt'> {
+    removed_at: Date
+}
 
 interface Row extends Omit<Tenant, 'state' | 'isSuspended' | 'createdAt'> {
     is_suspended: boolean
@@ -56,6 +69,8 @@ interface Row extends Omit<Tenant, 'state' | 'isSuspended' | 'createdAt'> {
     /** Whether PostgreSQL has its database right now. */
     is_there: boolean
 }
+
+const toRemoved = ({ id, slug, database, backup, removed_at }: RemovedRow): RemovedTenant => ({ id, slug, database, backup, removedAt: removed_at })
 
 const COLUMNS = `id, slug, database, version, problem, is_suspended, created_at,
     EXISTS (SELECT FROM pg_database WHERE datname = tenants.database) AS is_there`
@@ -65,6 +80,8 @@ export class Tenancy {
     readonly #options: Required<Omit<TenancyOptions, 'maxConnections' | 'central' | 'server'>>
     /** The ones this program is preparing right now. */
     readonly #preparing = new Map<string, Promise<Tenant>>()
+    readonly #restoring = new Map<string, Promise<Tenant>>()
+    readonly #removing = new Map<string, Promise<RemovedTenant>>()
 
     private constructor(
         readonly connections: Connections,
@@ -127,7 +144,7 @@ export class Tenancy {
         if (!SLUG.test(slug) || database.length > LONGEST_NAME) throw new TenancyError('slug_invalid', `"${slug}" can't name a database.`)
         if (await db.run('INSERT INTO tenancy.tenants (id, slug, database) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', id, slug, database)) return true
         // The same one sent twice, or another one with its slug: only the id tells them apart.
-        const known = await db.get<{ slug: string }>('SELECT slug FROM tenancy.tenants WHERE id = $1', id)
+        const known = await db.get<{ slug: string }>('SELECT slug FROM tenancy.tenants WHERE id = $1 AND removed_at IS NULL', id)
         if (!known) throw new TenancyError('slug_taken', `There is already a tenant called ${slug}.`)
         if (known.slug !== slug) throw new TenancyError('slug_changed', `${known.slug} can't be renamed: its slug names its database.`)
         return false
@@ -140,7 +157,7 @@ export class Tenancy {
     }
 
     async list(): Promise<Tenant[]> {
-        return (await this.central((db) => db.all<Row>(`SELECT ${COLUMNS} FROM tenancy.tenants ORDER BY slug`))).map((row) => this.#toTenant(row))
+        return (await this.central((db) => db.all<Row>(`SELECT ${COLUMNS} FROM tenancy.tenants WHERE removed_at IS NULL ORDER BY slug`))).map((row) => this.#toTenant(row))
     }
 
     find(id: string): Promise<Tenant> {
@@ -152,7 +169,7 @@ export class Tenancy {
     }
 
     async #findBy(column: 'id' | 'slug', value: string): Promise<Tenant> {
-        const row = await this.central((db) => db.get<Row>(`SELECT ${COLUMNS} FROM tenancy.tenants WHERE ${column}::text = $1`, value))
+        const row = await this.central((db) => db.get<Row>(`SELECT ${COLUMNS} FROM tenancy.tenants WHERE ${column}::text = $1 AND removed_at IS NULL`, value))
         if (!row) throw new TenancyError('not_found', `There is no tenant with ${column} "${value}".`)
         return this.#toTenant(row)
     }
@@ -172,8 +189,10 @@ export class Tenancy {
 
     /** Suspended tenants keep their data, but `run` refuses. False if it already was like that. */
     async setSuspended(id: string, isSuspended: boolean): Promise<boolean> {
-        await this.find(id)
-        return (await this.central((db) => db.run('UPDATE tenancy.tenants SET is_suspended = $2 WHERE id = $1 AND is_suspended <> $2', id, isSuspended))) > 0
+        const { database } = await this.find(id)
+        // A crash in the middle of removing it may have left it read-only.
+        if (!isSuspended) await allowWrites(this.connections, database)
+        return (await this.central((db) => db.run('UPDATE tenancy.tenants SET is_suspended = $2 WHERE id = $1 AND is_suspended <> $2 AND removed_at IS NULL', id, isSuspended))) > 0
     }
 
     /**
@@ -222,14 +241,127 @@ export class Tenancy {
     async prepareAll(): Promise<{ ready: number; failed: number }> {
         const { tenant, prepareAtOnce } = this.#options
         const pending = await this.central((db) =>
-            db.all<{ id: string }>('SELECT id FROM tenancy.tenants WHERE version < $1 OR problem IS NOT NULL ORDER BY created_at', tenant.length),
+            db.all<{ id: string }>('SELECT id FROM tenancy.tenants WHERE (version < $1 OR problem IS NOT NULL) AND removed_at IS NULL ORDER BY created_at', tenant.length),
         )
         const total = { ready: 0, failed: 0 }
         const worker = async () => {
             for (let next = pending.shift(); next; next = pending.shift()) total[(await this.prepare(next.id)).state === 'ready' ? 'ready' : 'failed']++
         }
         await Promise.all(Array.from({ length: prepareAtOnce }, worker))
+        await this.#finishRemovals()
         return total
+    }
+
+    /** A backup of a tenant in one file, already restored somewhere else and compared. It can keep working meanwhile. */
+    async backup(id: string, file: string): Promise<string> {
+        const { database } = await this.find(id)
+        await openOwn(this.connections, database, id, async () => {})
+        return this.#backUp(database, file)
+    }
+
+    #backUp(database: string, file: string): Promise<string> {
+        return backUp(this.connections, database, file, this.#scratchName())
+    }
+
+    /** No slug can have a `~`, so this is never the name of a tenant. */
+    #scratchName = (): string => `${this.name.slice(0, 40)}~${randomUUID().slice(0, 13)}`
+
+    async listRemoved(): Promise<RemovedTenant[]> {
+        return (await this.central((db) => db.all<RemovedRow>('SELECT * FROM tenancy.tenants WHERE removed_at IS NOT NULL ORDER BY removed_at DESC'))).map(toRemoved)
+    }
+
+    /**
+     * Drops the database of a suspended tenant, after leaving a backup proven
+     * to be complete. If the backup fails, nothing is removed. Its slug stays
+     * taken, and `restore` brings it back.
+     */
+    remove(id: string, { backup }: { backup: string }): Promise<RemovedTenant> {
+        const running = this.#removing.get(id) ?? this.#removeNow(id, backup).finally(() => this.#removing.delete(id))
+        this.#removing.set(id, running)
+        return running
+    }
+
+    async #removeNow(id: string, path: string): Promise<RemovedTenant> {
+        const gone = await this.#findRemoved(id)
+        if (gone) return gone
+        const tenant = await this.find(id)
+        const { slug, database, isSuspended } = tenant
+        if (!isSuspended) throw new TenancyError('not_suspended', `${slug} has to be suspended first.`)
+        if (!(await this.#hasItsOwn(tenant))) return this.#markRemoved(id, null)
+        try {
+            await stopWrites(this.connections, database)
+            const removed = await this.#markRemoved(id, await this.#backUp(database, path))
+            // From here on it is removed: if this is cut off, `prepareAll` finishes it.
+            await dropDatabase(this.connections, database)
+            return removed
+        } catch (error) {
+            if (!(await this.#findRemoved(id))) await allowWrites(this.connections, database)
+            throw error
+        }
+    }
+
+    async #findRemoved(id: string): Promise<RemovedTenant | undefined> {
+        const row = await this.central((db) => db.get<RemovedRow>('SELECT * FROM tenancy.tenants WHERE id::text = $1 AND removed_at IS NOT NULL', id))
+        return row && toRemoved(row)
+    }
+
+    async #markRemoved(id: string, backup: string | null): Promise<RemovedTenant> {
+        const row = await this.central((db) =>
+            db.get<RemovedRow>('UPDATE tenancy.tenants SET removed_at = now(), backup = $2 WHERE id = $1 AND is_suspended AND removed_at IS NULL RETURNING *', id, backup),
+        )
+        if (!row) throw new TenancyError('not_suspended', 'It was resumed meanwhile.')
+        return toRemoved(row)
+    }
+
+    /** False if it never got a database: whatever is there with its name is not ours to touch. */
+    async #hasItsOwn({ id, database, version }: Tenant): Promise<boolean> {
+        const isThere = await databaseExists(this.connections, database)
+        if (version === 0) return isThere && openOwn(this.connections, database, id, async () => true).catch(() => false)
+        if (!isThere) throw new DatabaseProblem('lost')
+        return openOwn(this.connections, database, id, async () => true)
+    }
+
+    /** What was marked as removed but is still there. One that fails is told and does not stop the rest. */
+    async #finishRemovals(): Promise<void> {
+        const pending = await this.central((db) =>
+            db.all<{ id: string; database: string }>('SELECT id, database FROM tenancy.tenants JOIN pg_database ON datname = database WHERE removed_at IS NOT NULL AND backup IS NOT NULL'),
+        )
+        for (const { id, database } of pending) {
+            await this.#dropOwn(id, database).catch((error) => process.emitWarning(`Could not finish removing ${database}: ${String(error)}`))
+        }
+    }
+
+    async #dropOwn(id: string, database: string): Promise<void> {
+        if (!(await databaseExists(this.connections, database))) return
+        await openOwn(this.connections, database, id, async () => {})
+        await dropDatabase(this.connections, database)
+    }
+
+    /** Brings back a removed tenant from its backup, up to date and still suspended. The backup stays where it was. */
+    restore(id: string): Promise<Tenant> {
+        const running = this.#restoring.get(id) ?? this.#restoreNow(id).finally(() => this.#restoring.delete(id))
+        this.#restoring.set(id, running)
+        return running
+    }
+
+    async #restoreNow(id: string): Promise<Tenant> {
+        const removed = await this.#findRemoved(id)
+        if (!removed) throw new TenancyError('not_found', `No removed tenant has the id "${id}".`)
+        const { slug, database, backup } = removed
+        if (!backup) throw new TenancyError('no_backup', `${slug} was removed before having a database.`)
+        const scratch = this.#scratchName()
+        await restoreInto(this.connections, scratch, backup)
+        try {
+            await openOwn(this.connections, scratch, id, async () => {})
+            // One that was marked as removed but not dropped yet.
+            if (await this.#findRemoved(id)) await this.#dropOwn(id, database)
+            await renameDatabase(this.connections, scratch, database)
+        } catch (error) {
+            await dropDatabase(this.connections, scratch)
+            throw error
+        }
+        await this.central((db) => db.run('UPDATE tenancy.tenants SET removed_at = NULL, backup = NULL WHERE id = $1', id))
+        return this.prepare(id)
     }
 }
 

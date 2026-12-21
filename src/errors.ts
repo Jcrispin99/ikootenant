@@ -11,6 +11,10 @@ export type TenancyErrorCode =
     | 'suspended'
     /** Its database is not up to date, or has a problem. */
     | 'not_ready'
+    /** Only a suspended tenant can be removed. */
+    | 'not_suspended'
+    /** It was removed before having anything to keep. */
+    | 'no_backup'
 
 export class TenancyError extends Error {
     constructor(

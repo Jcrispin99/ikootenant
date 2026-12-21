@@ -48,6 +48,9 @@ Para probarlo solo hace falta tener PostgreSQL instalado: `npm install && npm ru
 | `tenancy.central(trabajo)` | Trabaja en la base central, en una transacción |
 | `tenancy.find(id)` / `findBySlug(slug)` / `list()` | `{ id, slug, database, state, problem, version, isSuspended, createdAt }` |
 | `tenancy.setSuspended(id, sí)` | Cierra o abre la puerta sin tocar los datos |
+| `tenancy.backup(id, archivo)` | Un respaldo en un archivo, ya restaurado aparte y comparado tabla por tabla. Pueden seguir trabajando mientras tanto |
+| `tenancy.remove(id, { backup: archivo })` | Borra la base de un cliente suspendido, después de ese respaldo. Si falla, no se borra nada. El slug queda ocupado |
+| `tenancy.restore(id)` / `listRemoved()` | Recupera a uno eliminado desde su respaldo, todavía suspendido |
 | `tenancy.close()` | Cuelga. Cierra antes tu servidor |
 | `slugFromHost(host, dominio)` | `'acme'` para `acme.ejemplo.com:8080`, o `null` |
 
@@ -55,7 +58,7 @@ El trabajo recibe un `db` con `all(sql, ...valores)`, `get(sql, ...valores)`, `r
 
 Otras opciones: `maxConnections` (60), `prepareAtOnce` (4) y `onPrepared(cliente, error?)`, para dejar registro o avisar a alguien.
 
-Lo que se rechaza es un `TenancyError` con su `code`: `busy`, `not_found`, `slug_taken`, `slug_changed`, `slug_invalid`, `suspended` o `not_ready`. Un `problem` tiene `code`: `lost`, `foreign`, `occupied`, `too_new` o `failed`; este último trae en `cause` el código de PostgreSQL.
+Lo que se rechaza es un `TenancyError` con su `code`: `busy`, `not_found`, `slug_taken`, `slug_changed`, `slug_invalid`, `suspended`, `not_ready`, `not_suspended` o `no_backup`. Un `problem` tiene `code`: `lost`, `foreign`, `occupied`, `too_new` o `failed`; este último trae en `cause` el código de PostgreSQL.
 
 Para tus pruebas, `startPostgres(carpeta)` de `pg-tenancy/testing` levanta un PostgreSQL desechable. Necesita `initdb` y `pg_ctl`, en Mac o Linux.
 
@@ -65,12 +68,14 @@ Para tus pruebas, `startPostgres(carpeta)` de `pg-tenancy/testing` levanta un Po
 - Los pasos corren en una transacción, así que `CREATE INDEX CONCURRENTLY` no funciona en ellos.
 - Guarda sus tablas en un esquema llamado `tenancy`. En la base central, las tuyas pueden apuntar a `tenancy.tenants (id)`.
 - No llames a `run` dentro de otro `run` o `central`: cada uno necesita su conexión y, con muchos a la vez, podrían quedarse esperándose.
+- Los respaldos usan `pg_dump` y `pg_restore`: tienen que estar instalados y no ser más viejos que tu PostgreSQL. Un respaldo no va cifrado, y solo lo puede leer el usuario que corre tu programa. Guarda copias en otro disco.
+- `restore` busca el respaldo donde `remove` lo dejó.
 - Las consultas se cortan a los 15 segundos. Los pasos no.
 - PostgreSQL permite 100 conexiones si no se cambia. Con varias copias de tu programa, repártelas con `maxConnections`.
 
 ## Lo que todavía no hace
 
-Respaldos, borrar clientes, un usuario de PostgreSQL por cliente y clientes repartidos en varios servidores.
+Respaldos programados, un usuario de PostgreSQL por cliente y clientes repartidos en varios servidores.
 
 ## Desarrollarlo
 

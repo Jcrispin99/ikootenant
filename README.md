@@ -48,6 +48,9 @@ Try it with nothing but PostgreSQL installed: `npm install && npm run example`.
 | `tenancy.central(work)` | Works in the central database, in a transaction |
 | `tenancy.find(id)` / `findBySlug(slug)` / `list()` | `{ id, slug, database, state, problem, version, isSuspended, createdAt }` |
 | `tenancy.setSuspended(id, yes)` | Closes or opens the door without touching the data |
+| `tenancy.backup(id, file)` | A backup in one file, already restored somewhere else and compared, table by table. They can keep working meanwhile |
+| `tenancy.remove(id, { backup: file })` | Drops the database of a suspended tenant, after such a backup. If it fails, nothing is removed. The slug stays taken |
+| `tenancy.restore(id)` / `listRemoved()` | Brings back a removed one from its backup, still suspended |
 | `tenancy.close()` | Hangs up. Close your server first |
 | `slugFromHost(host, domain)` | `'acme'` for `acme.example.com:8080`, or `null` |
 
@@ -55,7 +58,7 @@ Try it with nothing but PostgreSQL installed: `npm install && npm run example`.
 
 Other options: `maxConnections` (60), `prepareAtOnce` (4) and `onPrepared(tenant, error?)`, to keep a record or warn someone.
 
-What is refused is a `TenancyError` with a `code`: `busy`, `not_found`, `slug_taken`, `slug_changed`, `slug_invalid`, `suspended` or `not_ready`. A `problem` has a `code`: `lost`, `foreign`, `occupied`, `too_new` or `failed`, the last one with PostgreSQL's own code in `cause`.
+What is refused is a `TenancyError` with a `code`: `busy`, `not_found`, `slug_taken`, `slug_changed`, `slug_invalid`, `suspended`, `not_ready`, `not_suspended` or `no_backup`. A `problem` has a `code`: `lost`, `foreign`, `occupied`, `too_new` or `failed`, the last one with PostgreSQL's own code in `cause`.
 
 For your tests, `startPostgres(folder)` from `pg-tenancy/testing` runs a throwaway PostgreSQL. It needs `initdb` and `pg_ctl`, on Mac or Linux.
 
@@ -65,12 +68,14 @@ For your tests, `startPostgres(folder)` from `pg-tenancy/testing` runs a throwaw
 - Steps run in a transaction, so `CREATE INDEX CONCURRENTLY` does not work in them.
 - It keeps its own tables in a schema called `tenancy`. Your tables can reference `tenancy.tenants (id)` in the central database.
 - Do not call `run` inside another `run` or `central`: each one needs its own connection, and with many at once they could end up waiting for each other.
+- Backups use `pg_dump` and `pg_restore`: they have to be installed, and not older than your PostgreSQL. A backup is not encrypted, and only the user running your program can read it. Keep copies on another disk.
+- `restore` looks for the backup where `remove` left it.
 - Queries are cut after 15 seconds. Steps are not.
 - PostgreSQL allows 100 connections by default. With several copies of your program, share them out with `maxConnections`.
 
 ## What it does not do yet
 
-Backups, deleting tenants, one PostgreSQL user per tenant, and tenants spread over several servers.
+Scheduled backups, one PostgreSQL user per tenant, and tenants spread over several servers.
 
 ## Developing
 
