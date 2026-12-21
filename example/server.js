@@ -33,6 +33,8 @@ if (!(await tenancy.list()).length) {
 
 const STATUS = { not_found: 404, suspended: 403, not_ready: 503, busy: 503 }
 const server = createServer(async (request, response) => {
+    // A browser also asks for /favicon.ico by itself: only the page is a visit.
+    if (request.url !== '/') return response.writeHead(404).end()
     try {
         const tenant = await tenancy.findBySlug(slugFromHost(request.headers.host, 'localhost') ?? '')
         const { visits } = await tenancy.run(tenant, async (db) => {
