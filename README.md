@@ -51,6 +51,7 @@ Try it with nothing but PostgreSQL installed: `npm install && npm run example`.
 | `tenancy.backup(id, file)` | A backup in one file, already restored somewhere else and compared, table by table. They can keep working meanwhile |
 | `tenancy.remove(id, { backup: file })` | Drops the database of a suspended tenant, after such a backup. If it fails, nothing is removed. The slug stays taken |
 | `tenancy.restore(id)` / `listRemoved()` | Brings back a removed one from its backup, still suspended |
+| `tenancy.restore(id, { from: file })` | The same from another backup, also for one whose database was lost. Never over one that is there |
 | `tenancy.close()` | Hangs up. Close your server first |
 | `slugFromHost(host, domain)` | `'acme'` for `acme.example.com:8080`, or `null` |
 
@@ -58,7 +59,7 @@ Try it with nothing but PostgreSQL installed: `npm install && npm run example`.
 
 Other options: `maxConnections` (60), `prepareAtOnce` (4) and `onPrepared(tenant, error?)`, to keep a record or warn someone.
 
-What is refused is a `TenancyError` with a `code`: `busy`, `not_found`, `slug_taken`, `slug_changed`, `slug_invalid`, `suspended`, `not_ready`, `not_suspended` or `no_backup`. A `problem` has a `code`: `lost`, `foreign`, `occupied`, `too_new` or `failed`, the last one with PostgreSQL's own code in `cause`.
+What is refused is a `TenancyError` with a `code`: `busy`, `not_found`, `slug_taken`, `slug_changed`, `slug_invalid`, `suspended`, `not_ready`, `not_suspended`, `not_lost` or `no_backup`. A `problem` has a `code`: `lost`, `foreign`, `occupied`, `too_new` or `failed`, the last one with PostgreSQL's own code in `cause`.
 
 For your tests, `startPostgres(folder)` from `pg-tenancy/testing` runs a throwaway PostgreSQL. It needs `initdb` and `pg_ctl`, on Mac or Linux.
 

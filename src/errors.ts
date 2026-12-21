@@ -13,6 +13,8 @@ export type TenancyErrorCode =
     | 'not_ready'
     /** Only a suspended tenant can be removed. */
     | 'not_suspended'
+    /** Its database is there: restoring over it would lose what it has. */
+    | 'not_lost'
     /** It was removed before having anything to keep. */
     | 'no_backup'
 

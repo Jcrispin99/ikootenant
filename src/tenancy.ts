@@ -353,20 +353,31 @@ export class Tenancy {
         await dropDatabase(this.connections, database)
     }
 
-    /** Brings back a removed tenant from its backup, up to date and still suspended. The backup stays where it was. */
-    restore(id: string): Promise<Tenant> {
-        const running = this.#restoring.get(id) ?? this.#restoreNow(id).finally(() => this.#restoring.delete(id))
+    /**
+     * Brings back a removed tenant from its last backup, up to date and still
+     * suspended. With `from`, also one that was not removed but whose database
+     * was lost. The backup stays where it was.
+     */
+    restore(id: string, { from }: { from?: string } = {}): Promise<Tenant> {
+        const running = this.#restoring.get(id) ?? this.#restoreNow(id, from).finally(() => this.#restoring.delete(id))
         this.#restoring.set(id, running)
         return running
     }
 
-    async #restoreNow(id: string): Promise<Tenant> {
+    async #whatToRestore(id: string, from?: string): Promise<{ database: string; file: string }> {
         const removed = await this.#findRemoved(id)
-        if (!removed) throw new TenancyError('not_found', `No removed tenant has the id "${id}".`)
-        const { slug, database, backup } = removed
-        if (!backup) throw new TenancyError('no_backup', `${slug} was removed before having a database.`)
+        if (!removed && !from) throw new TenancyError('not_found', `No removed tenant has the id "${id}".`)
+        const { slug, database } = removed ?? (await this.find(id))
+        if (!removed && (await databaseExists(this.connections, database))) throw new TenancyError('not_lost', `The database of ${slug} is there.`)
+        const file = from ?? removed?.backup
+        if (!file) throw new TenancyError('no_backup', `${slug} was removed before having a database.`)
+        return { database, file }
+    }
+
+    async #restoreNow(id: string, from?: string): Promise<Tenant> {
+        const { database, file } = await this.#whatToRestore(id, from)
         const scratch = this.#scratchName()
-        await restoreInto(this.connections, scratch, backup)
+        await restoreInto(this.connections, scratch, file)
         try {
             await openOwn(this.connections, scratch, id, async () => {})
             // One that was marked as removed but not dropped yet.

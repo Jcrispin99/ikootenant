@@ -51,6 +51,7 @@ Para probarlo solo hace falta tener PostgreSQL instalado: `npm install && npm ru
 | `tenancy.backup(id, archivo)` | Un respaldo en un archivo, ya restaurado aparte y comparado tabla por tabla. Pueden seguir trabajando mientras tanto |
 | `tenancy.remove(id, { backup: archivo })` | Borra la base de un cliente suspendido, después de ese respaldo. Si falla, no se borra nada. El slug queda ocupado |
 | `tenancy.restore(id)` / `listRemoved()` | Recupera a uno eliminado desde su respaldo, todavía suspendido |
+| `tenancy.restore(id, { from: archivo })` | Lo mismo desde otro respaldo, también para uno cuya base se perdió. Nunca sobre una que está ahí |
 | `tenancy.close()` | Cuelga. Cierra antes tu servidor |
 | `slugFromHost(host, dominio)` | `'acme'` para `acme.ejemplo.com:8080`, o `null` |
 
@@ -58,7 +59,7 @@ El trabajo recibe un `db` con `all(sql, ...valores)`, `get(sql, ...valores)`, `r
 
 Otras opciones: `maxConnections` (60), `prepareAtOnce` (4) y `onPrepared(cliente, error?)`, para dejar registro o avisar a alguien.
 
-Lo que se rechaza es un `TenancyError` con su `code`: `busy`, `not_found`, `slug_taken`, `slug_changed`, `slug_invalid`, `suspended`, `not_ready`, `not_suspended` o `no_backup`. Un `problem` tiene `code`: `lost`, `foreign`, `occupied`, `too_new` o `failed`; este último trae en `cause` el código de PostgreSQL.
+Lo que se rechaza es un `TenancyError` con su `code`: `busy`, `not_found`, `slug_taken`, `slug_changed`, `slug_invalid`, `suspended`, `not_ready`, `not_suspended`, `not_lost` o `no_backup`. Un `problem` tiene `code`: `lost`, `foreign`, `occupied`, `too_new` o `failed`; este último trae en `cause` el código de PostgreSQL.
 
 Para tus pruebas, `startPostgres(carpeta)` de `pg-tenancy/testing` levanta un PostgreSQL desechable. Necesita `initdb` y `pg_ctl`, en Mac o Linux.
 

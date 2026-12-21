@@ -212,6 +212,26 @@ it('one left read-only by a crash works again when it is resumed', async () => {
     expect(await again.run(id, read)).toHaveLength(3)
 })
 
+it('a lost database comes back from any backup of it, but one that is there is never replaced', async () => {
+    const { tenancy, id, database, file } = await leaving()
+    await tenancy.setSuspended(id, false)
+    await tenancy.backup(id, file)
+    await tenancy.run(id, write('after'))
+    await expect(tenancy.restore(id, { from: file })).rejects.toMatchObject({ code: 'not_lost' })
+    expect(await tenancy.run(id, read)).toHaveLength(3)
+    const other = await tenancy.create({ slug: 'other' })
+    const theirs = `${file}.other`
+    await tenancy.backup(other.id, theirs)
+    await tenancy.connections.close()
+    await behindTheScenes('postgres', `DROP DATABASE ${database}`)
+    await tenancy.prepare(id)
+    await expect(tenancy.restore(id, { from: theirs })).rejects.toMatchObject({ problem: { code: 'foreign' } })
+    expect(await tenancy.restore(id, { from: file })).toMatchObject({ state: 'ready', problem: null, isSuspended: false })
+    expect(await tenancy.run(id, read)).toHaveLength(2)
+    await expect(tenancy.restore(id)).rejects.toMatchObject({ code: 'not_found' })
+    expect(await databases(tenancy.name)).toEqual([tenancy.name, database, other.database])
+})
+
 it('copies a crash left behind are swept, but not one that may be in use', async () => {
     const tenancy = await open()
     const scratch = (minutesAgo: number) => `${tenancy.name}~${(Date.now() - minutesAgo * 60_000).toString(36)}~x`
