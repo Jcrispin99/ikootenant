@@ -3,8 +3,8 @@ import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
-import { Tenancy, type Db } from '../src/index.js'
-import { behindTheScenes, NOTES, open } from './harness.js'
+import { Connections, Tenancy, type Db } from '../src/index.js'
+import { behindTheScenes, NOTES, open, server } from './harness.js'
 
 const write = (text: string) => (db: Db) => db.run('INSERT INTO notes VALUES ($1)', text)
 const read = async (db: Db) => (await db.all<{ text: string }>('SELECT text FROM notes ORDER BY text')).map(({ text }) => text)
@@ -210,6 +210,18 @@ it('one left read-only by a crash works again when it is resumed', async () => {
     await again.setSuspended(id, false)
     await again.run(id, write('yes'))
     expect(await again.run(id, read)).toHaveLength(3)
+})
+
+it('copies a crash left behind are swept, but not one that may be in use', async () => {
+    const tenancy = await open()
+    const scratch = (minutesAgo: number) => `${tenancy.name}~${(Date.now() - minutesAgo * 60_000).toString(36)}~x`
+    const [old, busy, recent] = [scratch(61), scratch(90), scratch(59)]
+    for (const name of [old, busy, recent]) await behindTheScenes('postgres', `CREATE DATABASE "${name}"`)
+    const other = new Connections(server)
+    await other.use(busy, (client) => client.query('SELECT 1'))
+    await tenancy.prepareAll()
+    expect(await databases(tenancy.name)).toEqual([tenancy.name, busy, recent].sort())
+    await other.close()
 })
 
 it('a restore that fails leaves everything as it was', async () => {

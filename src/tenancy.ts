@@ -45,6 +45,8 @@ export interface TenancyOptions {
     onPrepared?: (tenant: Tenant, error?: unknown) => unknown
 }
 
+/** Another program may be about to use the newer ones. */
+const ABANDONED_MS = 3_600_000
 const SLUG = /^[a-z](?:-?[a-z0-9])*$/
 /** PostgreSQL silently cuts longer names, and two of them could end up being the same. */
 const LONGEST_NAME = 63
@@ -249,6 +251,7 @@ export class Tenancy {
         }
         await Promise.all(Array.from({ length: prepareAtOnce }, worker))
         await this.#finishRemovals()
+        await this.#sweep()
         return total
     }
 
@@ -263,8 +266,18 @@ export class Tenancy {
         return backUp(this.connections, database, file, this.#scratchName())
     }
 
-    /** No slug can have a `~`, so this is never the name of a tenant. */
-    #scratchName = (): string => `${this.name.slice(0, 40)}~${randomUUID().slice(0, 13)}`
+    /** No slug can have a `~`, so this is never the name of a tenant. It says when it was made. */
+    #scratchName = (): string => `${this.name.slice(0, 40)}~${Date.now().toString(36)}~${randomUUID().slice(0, 8)}`
+
+    /** Copies that a crash left behind: someone's data, forgotten. One still in use can't be dropped, so it stays. */
+    async #sweep(): Promise<void> {
+        const start = `${this.name.slice(0, 40)}~`
+        const found = await this.central((db) => db.all<{ name: string }>('SELECT datname AS name FROM pg_database WHERE starts_with(datname, $1)', start))
+        for (const { name } of found) {
+            const made = Number.parseInt(name.slice(start.length), 36)
+            if (Date.now() - made > ABANDONED_MS) await dropDatabase(this.connections, name, { force: false }).catch(() => {})
+        }
+    }
 
     async listRemoved(): Promise<RemovedTenant[]> {
         return (await this.central((db) => db.all<RemovedRow>('SELECT * FROM tenancy.tenants WHERE removed_at IS NOT NULL ORDER BY removed_at DESC'))).map(toRemoved)
@@ -327,7 +340,10 @@ export class Tenancy {
             db.all<{ id: string; database: string }>('SELECT id, database FROM tenancy.tenants JOIN pg_database ON datname = database WHERE removed_at IS NOT NULL AND backup IS NOT NULL'),
         )
         for (const { id, database } of pending) {
-            await this.#dropOwn(id, database).catch((error) => process.emitWarning(`Could not finish removing ${database}: ${String(error)}`))
+            await this.#dropOwn(id, database).catch(async (error) => {
+                // PostgreSQL may have been finishing it on its own.
+                if (await databaseExists(this.connections, database)) process.emitWarning(`Could not finish removing ${database}: ${String(error)}`)
+            })
         }
     }
 

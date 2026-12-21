@@ -111,10 +111,10 @@ export async function renameDatabase(connections: Connections, from: string, to:
     await connections.use(FRONT_DOOR, (client) => client.query(`ALTER DATABASE ${escapeIdentifier(from)} RENAME TO ${escapeIdentifier(to)}`))
 }
 
-export const dropDatabase = (connections: Connections, database: string): Promise<unknown> =>
+export const dropDatabase = (connections: Connections, database: string, { force = true } = {}): Promise<unknown> =>
     connections.use(FRONT_DOOR, async (client) => {
         await client.query('SET statement_timeout = 0')
-        await client.query(`DROP DATABASE IF EXISTS ${escapeIdentifier(database)} WITH (FORCE)`)
+        await client.query(`DROP DATABASE IF EXISTS ${escapeIdentifier(database)}${force ? ' WITH (FORCE)' : ''}`)
         await client.query('RESET statement_timeout')
     })
 
