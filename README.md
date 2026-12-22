@@ -37,7 +37,7 @@ Try it with nothing but PostgreSQL installed: clone this repository, then `npm i
 - **One that fails does not stop the others.** The tenant is kept, with `state: 'failed'` and a `problem` you can show. `prepare(id)` tries again.
 - **Tenants never mix.** A connection belongs to one database for its whole life, and each database knows whose it is. A backup restored in the wrong place is refused (`foreign`), not read.
 - **A lost database is never replaced by an empty one.** It is reported as `lost`, so someone looks for the backup.
-- **Connections do not run out.** `maxConnections` counts every database together. When all are taken, the one unused for longest is closed and the rest wait their turn.
+- **Connections do not run out, and are not opened twice for nothing.** `maxConnections` counts every database together. When all are taken, one that comes back goes to whoever waits for its database; it only changes database for someone with none of theirs on its way, or who waited too long. One that has rested for a while is closed for whoever needs a place. Everyone is served in turn.
 
 ## API
 

@@ -4,6 +4,7 @@ import { newName } from './harness.js'
 
 const server = { host: inject('postgres'), user: 'postgres' }
 const idOf = async (connections: Connections, database: string) => connections.use(database, async (client) => (await client.query('SELECT pg_backend_pid() AS id')).rows[0].id as number)
+const pause = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
 describe('talking to many databases', () => {
     const databases = [newName(), newName(), newName()] as const
@@ -25,9 +26,9 @@ describe('talking to many databases', () => {
         await toEach((name) => `DROP DATABASE ${name} WITH (FORCE)`)
     })
     /** Keeps a line busy until told. */
-    const hold = (database: string) => {
+    const hold = (database: string, pool = connections) => {
         const { promise, resolve } = Promise.withResolvers<void>()
-        return { release: resolve, done: connections.use(database, () => promise) }
+        return { release: resolve, done: pool.use(database, () => promise) }
     }
 
     it('keeps the line open for the next one who needs the same database', async () => {
@@ -75,6 +76,167 @@ describe('talking to many databases', () => {
         busy.forEach(({ release }) => release())
         await Promise.all(busy.map(({ done }) => done))
         await expect(idOf(connections, three)).resolves.toBeGreaterThan(0)
+    })
+
+    it('a line that comes back goes to whoever waits for its database, before changing it for someone else', async () => {
+        const lines = [await idOf(connections, one), await idOf(connections, two)]
+        const [first, second] = [hold(one), hold(two)]
+        const waiting = [idOf(connections, two), idOf(connections, one)]
+        first.release()
+        second.release()
+        expect(await Promise.all(waiting)).toEqual([lines[1], lines[0]])
+        await Promise.all([first.done, second.done])
+    })
+
+    it('waits for a line of its database that is on its way, instead of closing one that rests', async () => {
+        const resting = await idOf(connections, two)
+        const mine = await idOf(connections, one)
+        const busy = hold(one)
+        const waiting = idOf(connections, one)
+        busy.release()
+        expect(await waiting).toBe(mine)
+        expect(await idOf(connections, two)).toBe(resting)
+        await busy.done
+    })
+
+    it('a line that comes back rests, rather than changing for someone whose own line is on its way', async () => {
+        const lines = [await idOf(connections, one), await idOf(connections, two)]
+        const [first, second] = [hold(one), hold(two)]
+        const waiting = idOf(connections, one)
+        second.release()
+        await second.done
+        first.release()
+        expect(await waiting).toBe(lines[0])
+        expect(await idOf(connections, two)).toBe(lines[1])
+        await first.done
+    })
+
+    it('does not wait for its own line when one rested for a while: nobody is about to use it', async () => {
+        const resting = await idOf(connections, two)
+        const mine = await idOf(connections, one)
+        await new Promise((done) => setTimeout(done, 80))
+        const busy = hold(one)
+        const waiting = idOf(connections, one)
+        busy.release()
+        expect(await waiting).not.toBe(mine)
+        expect(await waiting).not.toBe(resting)
+        await busy.done
+    })
+
+    it('when more wait for a database than lines of it are on their way, the rest take one that rests', async () => {
+        await idOf(connections, two)
+        const mine = await idOf(connections, one)
+        const busy = hold(one)
+        const waiting = [idOf(connections, one), idOf(connections, one)]
+        busy.release()
+        const [first, second] = await Promise.all(waiting)
+        expect(first).toBe(mine)
+        expect(second).not.toBe(mine)
+        await busy.done
+    })
+
+    it('only counts who waits for the same database', async () => {
+        const wide = new Connections(server, { limit: 3, idleMs: 60_000, patienceMs: 300 })
+        const resting = await idOf(wide, three)
+        const lines = [await idOf(wide, one), await idOf(wide, two)]
+        const busy = [hold(one, wide), hold(two, wide)]
+        const waiting = [idOf(wide, two), idOf(wide, one)]
+        busy.forEach(({ release }) => release())
+        expect(await Promise.all(waiting)).toEqual([lines[1], lines[0]])
+        expect(await idOf(wide, three)).toBe(resting)
+        await Promise.all(busy.map(({ done }) => done))
+        await wide.close()
+    })
+
+    it('does not wait for a line that went wrong', async () => {
+        await idOf(connections, two)
+        await expect(connections.use(one, () => Promise.reject(new Error('se cortó')))).rejects.toThrow('se cortó')
+        const busy = hold(one)
+        const waiting = [idOf(connections, one), idOf(connections, one)]
+        busy.release()
+        const [first, second] = await Promise.all(waiting)
+        expect(second).not.toBe(first)
+        await busy.done
+    })
+
+    it('a line that changes hands is still on its way for whoever comes next', async () => {
+        await idOf(connections, two)
+        const mine = await idOf(connections, one)
+        const first = hold(one)
+        const second = hold(one)
+        first.release()
+        await first.done
+        const waiting = idOf(connections, one)
+        second.release()
+        expect(await waiting).toBe(mine)
+        await second.done
+    })
+
+    it('whoever is served in time takes nothing more later', async () => {
+        const lines = [await idOf(connections, one), await idOf(connections, two)]
+        const busy = hold(one)
+        const waiting = idOf(connections, one)
+        busy.release()
+        expect(await waiting).toBe(lines[0])
+        await pause(80)
+        expect(await idOf(connections, two)).toBe(lines[1])
+        expect(await idOf(connections, one)).toBe(lines[0])
+        await busy.done
+    })
+
+    it('a line nobody of its database waits for goes to whoever waited too long for their own', async () => {
+        const [first, second] = [hold(one), hold(two)]
+        const waiting = idOf(connections, one)
+        await pause(80)
+        second.release()
+        await expect(waiting).resolves.toBeGreaterThan(0)
+        first.release()
+        await Promise.all([first.done, second.done])
+    })
+
+    it('a place that frees up goes to whoever waits, even with a line of theirs on its way', async () => {
+        const busy = hold(two)
+        const broken = connections.use(one, async () => {
+            await pause(20)
+            throw new Error('se cortó')
+        })
+        const waiting = idOf(connections, two)
+        await expect(broken).rejects.toThrow('se cortó')
+        await expect(waiting).resolves.toBeGreaterThan(0)
+        busy.release()
+        await busy.done
+    })
+
+    it('knows that a database whose lines all went away has none on its way', async () => {
+        await expect(connections.use(two, () => Promise.reject(new Error('se cortó')))).rejects.toThrow('se cortó')
+        const busy = [hold(one), hold(one)]
+        const served: string[] = []
+        const waiting = [two, one].map((database) => connections.use(database, async () => void served.push(database)))
+        busy[0]!.release()
+        await waiting[0]
+        expect(served).toEqual([two])
+        busy[1]!.release()
+        await Promise.all([...waiting, ...busy.map(({ done }) => done)])
+    })
+
+    it('does not wait long for a line of its database that someone keeps: it takes one that rests', async () => {
+        await idOf(connections, two)
+        const busy = hold(one)
+        await expect(idOf(connections, one)).resolves.toBeGreaterThan(0)
+        busy.release()
+        await busy.done
+    })
+
+    it('still serves first whoever has no line of their database on its way', async () => {
+        const busy = [hold(one), hold(one)]
+        const served: string[] = []
+        const waiting = [two, one].map((database) => connections.use(database, async () => void served.push(database)))
+        busy[0]!.release()
+        await waiting[0]
+        expect(served).toEqual([two])
+        busy[1]!.release()
+        await Promise.all([...waiting, ...busy.map(({ done }) => done)])
+        expect(served).toEqual([two, one])
     })
 
     it('hands the same line to whoever waits for the same database', async () => {
@@ -160,6 +322,28 @@ describe('talking to many databases', () => {
         busy.release()
         await busy.done
         await expect.poll(() => connections.open).toBe(0)
+    })
+
+    it('lets go only of the line the server cut', async () => {
+        const kept = await idOf(connections, one)
+        const cut = await idOf(connections, two)
+        const other = new Connections(server)
+        await other.use('postgres', (client) => client.query('SELECT pg_terminate_backend($1)', [cut]))
+        await other.close()
+        await expect.poll(() => connections.open).toBe(1)
+        expect(await idOf(connections, one)).toBe(kept)
+        expect(await idOf(connections, two)).not.toBe(cut)
+    })
+
+    it('a line back at work is not let go for the silence before', async () => {
+        const brief = new Connections(server, { idleMs: 40 })
+        await idOf(brief, one)
+        const slow = brief.use(one, async (client) => {
+            await pause(80)
+            return (await client.query('SELECT 1 AS one')).rows[0].one
+        })
+        await expect(slow).resolves.toBe(1)
+        await brief.close()
     })
 
     it('lets go of a line after a while of silence', async () => {

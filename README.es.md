@@ -37,7 +37,7 @@ Para probarlo solo hace falta tener PostgreSQL instalado: clona este repositorio
 - **Una que falla no detiene a las demás.** El cliente se conserva, con `state: 'failed'` y un `problem` que puedes mostrar. `prepare(id)` lo intenta otra vez.
 - **Los clientes nunca se mezclan.** Una conexión es de una sola base toda su vida, y cada base sabe de quién es. Un respaldo restaurado en el lugar equivocado se rechaza (`foreign`) sin leerlo.
 - **Una base perdida nunca se reemplaza por una vacía.** Se avisa como `lost`, para que alguien busque el respaldo.
-- **Las conexiones no se agotan.** `maxConnections` cuenta las de todas las bases juntas. Si están ocupadas, se cierra la que lleva más tiempo sin uso y el resto espera su turno.
+- **Las conexiones no se agotan ni se abren dos veces por nada.** `maxConnections` cuenta las de todas las bases juntas. Si están todas tomadas, la que vuelve es para quien espera su misma base; solo cambia de base para alguien que no tiene ninguna suya en camino, o que ya esperó demasiado. Una que lleva un rato sin uso se cierra para quien necesite lugar. Todos son atendidos por turno.
 
 ## Referencia
 

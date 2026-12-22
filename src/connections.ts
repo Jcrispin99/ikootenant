@@ -14,15 +14,25 @@ interface Resting {
     database: string
     client: Client
     timer: NodeJS.Timeout
+    /** When it came back. */
+    since: number
 }
 
 interface Waiting {
     database: string
+    /** It waited long enough for a line of its own database: whatever comes back is good. */
+    isNeedy: boolean
     /** Hands over a place, with its line when it is one for the same database. */
     give: (line?: Client | Promise<void>) => void
 }
 
 const CONNECT_MS = 5_000
+/**
+ * Lines come back within a moment. Someone waits that long for one of their
+ * own, which may be held by a long job like a backup; and one that rested
+ * longer is not about to be used again.
+ */
+const MOMENT_MS = 50
 /** Nobody should hold a line for longer than this. */
 const LONGEST_QUERY_MS = 15_000
 
@@ -35,9 +45,11 @@ const hangUp = (client: Client) => client.end().catch(() => {})
  * are handed over, never left free for someone who has not waited.
  */
 export class Connections {
-    /** From the one unused for longest to the latest. Nobody waits while there are any. */
+    /** From the one unused for longest to the latest. Someone may wait meanwhile, for a line of their own that is on its way. */
     #resting: Resting[] = []
     #waiting: Waiting[] = []
+    /** The lines of each database that are working, opening or changing hands: they will come back. */
+    readonly #taken = new Map<string, number>()
     #open = 0
     #isClosed = false
     readonly #limits: Required<Limits>
@@ -61,11 +73,23 @@ export class Connections {
         } catch (error) {
             // Whatever was left half done goes away with the line.
             await hangUp(client)
-            this.#leave()
+            this.#lost(database)
             throw error
         }
         this.#putBack(database, client)
         return result
+    }
+
+    #count(database: string, change: 1 | -1): void {
+        const taken = (this.#taken.get(database) ?? 0) + change
+        if (taken) this.#taken.set(database, taken)
+        else this.#taken.delete(database)
+    }
+
+    /** A line of this database that will not come back. */
+    #lost(database: string): void {
+        this.#count(database, -1)
+        this.#leave()
     }
 
     /** Only the resting ones: whoever is working finishes first. */
@@ -76,14 +100,29 @@ export class Connections {
 
     async #take(database: string): Promise<Client> {
         const ready = this.#resting.findLast((one) => one.database === database)
+        const room = ready ?? this.#room(database)
+        // Whoever hands over a line or a place counts it for the one waiting.
+        if (!room) return (await this.#turn(database)) ?? this.#connect(database)
+        this.#count(database, 1)
         if (ready) return this.#wake(ready)
-        if (this.#open < this.#limits.limit) this.#open++
-        else {
-            const [oldest] = this.#resting
-            const given = oldest ? await hangUp(this.#wake(oldest)) : await this.#turn(database)
-            if (given) return given
-        }
+        if (room === 'free') this.#open++
+        else await hangUp(this.#wake(room))
         return this.#connect(database)
+    }
+
+    /**
+     * What it takes to open a line for this database now: a free place, or a
+     * resting line to close. Nothing when every place is taken and no line
+     * rests, or when one of its own is on its way and the ones resting are
+     * about to be used: closing one of those would only add work.
+     */
+    #room(database: string): 'free' | Resting | undefined {
+        if (this.#open < this.#limits.limit) return 'free'
+        const [oldest] = this.#resting
+        if (!oldest) return undefined
+        const ahead = this.#waiting.filter((one) => one.database === database).length
+        const isComing = Date.now() - oldest.since < MOMENT_MS && ahead < (this.#taken.get(database) ?? 0)
+        return isComing ? undefined : oldest
     }
 
     async #connect(database: string): Promise<Client> {
@@ -102,7 +141,7 @@ export class Connections {
         try {
             await client.connect()
         } catch (error) {
-            this.#leave()
+            this.#lost(database)
             throw error
         }
         return client
@@ -120,39 +159,71 @@ export class Connections {
     }
 
     #putBack(database: string, client: Client): void {
-        const next = this.#waiting.shift()
+        this.#count(database, -1)
+        const next = this.#next(database)
         if (!next && this.#isClosed) void hangUp(client).then(() => this.#leave())
         else if (!next) {
-            const one: Resting = { database, client, timer: setTimeout(() => void this.#dismiss(one), this.#limits.idleMs) }
+            const one: Resting = { database, client, since: Date.now(), timer: setTimeout(() => void this.#dismiss(one), this.#limits.idleMs) }
             one.timer.unref()
             this.#resting.push(one)
-        } else if (next.database === database) next.give(client)
+        } else if (next.database === database) this.#hand(next, client)
         // The place changes hands at once: whoever gets it can no longer give up waiting while the old line closes.
-        else next.give(hangUp(client))
+        else this.#hand(next, hangUp(client))
     }
 
     /** The line is gone; its place goes to whoever is waiting. */
     #leave(): void {
-        const next = this.#waiting.shift()
-        if (next) next.give()
+        const next = this.#next()
+        if (next) this.#hand(next)
         else this.#open--
+    }
+
+    /**
+     * Who gets a line of this database that comes back, or a free place: the
+     * first one waiting for its database, or for one that has no line on its
+     * way. A line that changes database opens again, so otherwise it only goes
+     * to someone who waited too long, and if nobody did it rests. A free place
+     * is for anyone.
+     */
+    #next(database?: string): Waiting | undefined {
+        const fits = this.#waiting.find((one) => one.database === database || !this.#taken.has(one.database)) ?? this.#waiting.find((one) => one.isNeedy)
+        return fits ?? (database === undefined ? this.#waiting[0] : undefined)
+    }
+
+    #hand(next: Waiting, line?: Client | Promise<void>): void {
+        this.#count(next.database, 1)
+        next.give(line)
     }
 
     #turn(database: string): Promise<Client | void> {
         return new Promise((done, fail) => {
+            const stopWaiting = () => {
+                clearTimeout(timer)
+                clearTimeout(enough)
+                this.#waiting = this.#waiting.filter((other) => other !== mine)
+            }
             const mine: Waiting = {
                 database,
+                isNeedy: false,
                 give: (line) => {
-                    clearTimeout(timer)
+                    stopWaiting()
                     done(line)
                 },
             }
             const timer = setTimeout(() => {
-                this.#waiting = this.#waiting.filter((other) => other !== mine)
+                stopWaiting()
                 fail(new TenancyError('busy', 'Every connection is taken. Try again.'))
             }, this.#limits.patienceMs)
+            const enough = setTimeout(() => this.#waitedEnough(mine), MOMENT_MS)
             this.#waiting.push(mine)
         })
+    }
+
+    /** From now on whatever is free is good for it, starting with a line that rests. */
+    #waitedEnough(mine: Waiting): void {
+        mine.isNeedy = true
+        const [oldest] = this.#resting
+        if (oldest) this.#hand(mine, hangUp(this.#wake(oldest)))
     }
 }
 
