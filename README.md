@@ -1,11 +1,11 @@
-# pg-tenancy
+# ikootenant
 
 One PostgreSQL database per tenant, for Node. Inspired by [Tenancy for Laravel](https://tenancyforlaravel.com).
 
 [En español](README.es.md)
 
 ```bash
-npm install github:Jcrispin99/saas-node
+npm install github:Jcrispin99/ikootenant
 ```
 
 It creates a database for each of your clients, keeps them all up to date, shares a limited number of connections among them, and makes sure one is never opened as another. It does not know about web frameworks: you tell it which tenant, it gives you their database.
@@ -13,7 +13,7 @@ It creates a database for each of your clients, keeps them all up to date, share
 > Version 0.1: it is used by one real project, but the API may still change.
 
 ```js
-import { slugFromHost, Tenancy } from 'pg-tenancy'
+import { slugFromHost, Tenancy } from 'ikootenant'
 
 const tenancy = await Tenancy.open({
     server: { host: 'localhost', user: 'app', password: '…' }, // has to be able to create databases
@@ -65,7 +65,7 @@ Other options: `maxConnections` (60), `prepareAtOnce` (4) and `onPrepared(tenant
 
 What is refused is a `TenancyError` with a `code`: `busy`, `not_found`, `slug_taken`, `slug_changed`, `slug_invalid`, `suspended`, `not_ready`, `not_suspended`, `not_lost` or `no_backup`. A `problem` has a `code`: `lost`, `foreign`, `occupied`, `too_new` or `failed`, the last one with PostgreSQL's own code in `cause`.
 
-For your tests, `startPostgres(folder)` from `pg-tenancy/testing` runs a throwaway PostgreSQL. It needs `initdb` and `pg_ctl`, on Mac or Linux.
+For your tests, `startPostgres(folder)` from `ikootenant/testing` runs a throwaway PostgreSQL. It needs `initdb` and `pg_ctl`, on Mac or Linux.
 
 ## Good to know
 

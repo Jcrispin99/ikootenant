@@ -5,7 +5,7 @@ import { Tenancy } from '../src/index.js'
 import { startPostgres } from '../src/testing.js'
 
 it('starts a PostgreSQL in a folder, finds it if it was left running, and keeps what it had', async () => {
-    const folder = mkdtempSync(join('/tmp', `pg-tenancy-test-${process.pid}-`))
+    const folder = mkdtempSync(join('/tmp', `ikootenant-test-${process.pid}-`))
     onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
     const { server } = startPostgres(folder, { user: 'someone' })
     expect(server).toEqual({ host: folder, user: 'someone' })

@@ -11,7 +11,7 @@ const read = async (db: Db) => (await db.all<{ text: string }>('SELECT text FROM
 const databases = async (name: string) => (await behindTheScenes('postgres', `SELECT datname FROM pg_database WHERE datname LIKE '${name}%' ORDER BY 1`)).map(({ datname }) => datname as string)
 
 function newFolder(): string {
-    const folder = mkdtempSync(join(tmpdir(), 'pg-tenancy-'))
+    const folder = mkdtempSync(join(tmpdir(), 'ikootenant-'))
     onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
     return folder
 }

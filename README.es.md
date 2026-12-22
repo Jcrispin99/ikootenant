@@ -1,11 +1,11 @@
-# pg-tenancy
+# ikootenant
 
 Una base PostgreSQL por cliente, para Node. Inspirado en [Tenancy for Laravel](https://tenancyforlaravel.com).
 
 [In English](README.md)
 
 ```bash
-npm install github:Jcrispin99/saas-node
+npm install github:Jcrispin99/ikootenant
 ```
 
 Crea una base para cada cliente, las mantiene todas al día, reparte entre ellas un número limitado de conexiones y cuida que nunca se abra una por otra. No depende de ningún framework web: tú le dices qué cliente es y te da su base.
@@ -13,7 +13,7 @@ Crea una base para cada cliente, las mantiene todas al día, reparte entre ellas
 > Versión 0.1: la usa un proyecto real, pero la forma de usarla todavía puede cambiar.
 
 ```js
-import { slugFromHost, Tenancy } from 'pg-tenancy'
+import { slugFromHost, Tenancy } from 'ikootenant'
 
 const tenancy = await Tenancy.open({
     server: { host: 'localhost', user: 'app', password: '…' }, // tiene que poder crear bases
@@ -65,7 +65,7 @@ Otras opciones: `maxConnections` (60), `prepareAtOnce` (4) y `onPrepared(cliente
 
 Lo que se rechaza es un `TenancyError` con su `code`: `busy`, `not_found`, `slug_taken`, `slug_changed`, `slug_invalid`, `suspended`, `not_ready`, `not_suspended`, `not_lost` o `no_backup`. Un `problem` tiene `code`: `lost`, `foreign`, `occupied`, `too_new` o `failed`; este último trae en `cause` el código de PostgreSQL.
 
-Para tus pruebas, `startPostgres(carpeta)` de `pg-tenancy/testing` levanta un PostgreSQL desechable. Necesita `initdb` y `pg_ctl`, en Mac o Linux.
+Para tus pruebas, `startPostgres(carpeta)` de `ikootenant/testing` levanta un PostgreSQL desechable. Necesita `initdb` y `pg_ctl`, en Mac o Linux.
 
 ## Conviene saber
 

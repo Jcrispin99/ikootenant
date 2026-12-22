@@ -4,8 +4,8 @@
  */
 import { createServer } from 'node:http'
 import { resolve } from 'node:path'
-import { slugFromHost, Tenancy, TenancyError } from 'pg-tenancy'
-import { startPostgres } from 'pg-tenancy/testing'
+import { slugFromHost, Tenancy, TenancyError } from 'ikootenant'
+import { startPostgres } from 'ikootenant/testing'
 
 const PORT = Number(process.env.PORT ?? 3000)
 const postgres = startPostgres(resolve('data'))
