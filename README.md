@@ -61,11 +61,25 @@ Try it with nothing but PostgreSQL installed: clone this repository, then `npm i
 
 `work` receives a `db` with `all(sql, ...values)`, `get(sql, ...values)`, `run(sql, ...values)` and the `client` from [pg](https://node-postgres.com).
 
-Other options: `maxConnections` (60), `prepareAtOnce` (4) and `onPrepared(tenant, error?)`, to keep a record or warn someone.
+Other options: `maxConnections` (60), `prepareAtOnce` (4), `onPrepared(tenant, error?)` to keep a record or warn someone, and `compatibleFrom`, below.
 
 What is refused is a `TenancyError` with a `code`: `busy`, `not_found`, `slug_taken`, `slug_changed`, `slug_invalid`, `suspended`, `not_ready`, `not_suspended`, `not_lost` or `no_backup`. A `problem` has a `code`: `lost`, `foreign`, `occupied`, `too_new` or `failed`, the last one with PostgreSQL's own code in `cause`.
 
 For your tests, `startPostgres(folder)` from `ikootenant/testing` runs a throwaway PostgreSQL. It needs `initdb` and `pg_ctl`, on Mac or Linux.
+
+## Deploying without stopping
+
+By default each step breaks what came before: after a deploy, a tenant is `preparing` until `prepareAll` reaches it, and the previous version of your program refuses the databases the new one upgraded (`too_new`).
+
+When your latest steps only add (a table, a column with a default) and your new code still works without them, say from which version it works:
+
+```js
+const tenancy = await Tenancy.open({ …, tenant: [step1, step2, step3], compatibleFrom: 2 })
+```
+
+Then tenants with 2 or 3 steps are `ready` while they are brought up to date, and the program that knew 2 steps keeps working with the databases this one takes to 3. It is written down in the central database, so the older program finds out by itself.
+
+To take something away, do it in two deploys: first stop using it, then remove it in a step that is not compatible with the version that still used it.
 
 ## Good to know
 

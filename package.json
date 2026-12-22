@@ -1,6 +1,6 @@
 {
     "name": "ikootenant",
-    "version": "0.1.1",
+    "version": "0.2.0",
     "description": "One PostgreSQL database per tenant for Node: creates them, keeps them up to date, shares the connections and never mixes them up.",
     "keywords": ["postgres", "multitenancy", "multi-tenant", "tenancy", "saas", "database-per-tenant", "migrations"],
     "license": "MIT",

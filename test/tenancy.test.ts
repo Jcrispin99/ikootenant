@@ -225,6 +225,56 @@ describe('when something goes wrong with a database', () => {
     })
 })
 
+describe('a deploy without stopping', () => {
+    const WITH_TIME = [...NOTES, 'ALTER TABLE notes ADD COLUMN at timestamptz']
+
+    it('by default, a database behind the program waits until it is brought up to date', async () => {
+        const first = await open()
+        const { id } = await first.create({ slug: 'acme' })
+        const newer = await open({ name: first.name, tenant: WITH_TIME })
+        expect(await newer.find(id)).toMatchObject({ state: 'preparing', version: 1 })
+        await expect(newer.run(id, read)).rejects.toMatchObject({ code: 'not_ready' })
+    })
+
+    it('a program that still works with older databases serves them while it brings them up to date', async () => {
+        const first = await open()
+        const { id } = await first.create({ slug: 'acme' })
+        await first.run(id, write('hi'))
+        const newer = await open({ name: first.name, tenant: WITH_TIME, compatibleFrom: 1 })
+        expect(await newer.find(id)).toMatchObject({ state: 'ready', version: 1 })
+        expect(await newer.run(id, read)).toEqual(['hi'])
+        expect(await newer.prepareAll()).toEqual({ ready: 1, failed: 0 })
+        expect(await newer.find(id)).toMatchObject({ state: 'ready', version: 2 })
+    })
+
+    it('an older program keeps working with the databases a newer one brought forward, if the newer says it can', async () => {
+        const older = await open()
+        const { id } = await older.create({ slug: 'acme' })
+        const newer = await open({ name: older.name, tenant: WITH_TIME, compatibleFrom: 1 })
+        await newer.prepare(id)
+        expect(await older.find(id)).toMatchObject({ state: 'ready', problem: null, version: 2 })
+        await older.run(id, write('hi'))
+        expect(await older.prepare(id)).toMatchObject({ state: 'ready', problem: null, version: 2 })
+        expect(await older.prepareAll()).toEqual({ ready: 0, failed: 0 })
+        expect(await newer.run(id, read)).toEqual(['hi'])
+    })
+
+    it('what a later program breaks, it breaks only in the databases it reached', async () => {
+        const older = await open()
+        const [one, two] = [await older.create({ slug: 'one' }), await older.create({ slug: 'two' })]
+        await (await open({ name: older.name, tenant: WITH_TIME, compatibleFrom: 1 })).prepareAll()
+        const breaking = await open({ name: older.name, tenant: [...WITH_TIME, 'ALTER TABLE notes DROP COLUMN text'] })
+        await breaking.prepare(two.id)
+        expect(await older.find(one.id)).toMatchObject({ state: 'ready', version: 2 })
+        expect(await older.find(two.id)).toMatchObject({ state: 'failed', problem: { code: 'too_new' }, version: 3 })
+    })
+
+    it('is told in steps the program has', async () => {
+        for (const compatibleFrom of [0, 2, 0.5]) await expect(open({ compatibleFrom })).rejects.toThrow('compatibleFrom')
+        await expect(open({ tenant: [], compatibleFrom: 0 })).resolves.toBeDefined()
+    })
+})
+
 describe('what is around it', () => {
     it('shares a few connections among many tenants', async () => {
         const tenancy = await open({ maxConnections: 5 })

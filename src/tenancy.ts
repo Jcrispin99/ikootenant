@@ -5,7 +5,7 @@ import { Connections, inDatabase, type Db } from './connections.js'
 import { claim, createDatabase, databaseExists, openOwn, upgrade, type Step } from './databases.js'
 import { DatabaseProblem, problem as problemFor, problemOf, TenancyError, type Problem } from './errors.js'
 
-/** `preparing`: its database is not up to date yet; `failed`: `problem` says what has to be fixed. */
+/** `ready`: this program can use its database, maybe while it is brought up to date; `preparing`: not until it is; `failed`: `problem` says what has to be fixed. */
 export type TenantState = 'ready' | 'preparing' | 'failed'
 
 export interface Tenant {
@@ -41,6 +41,15 @@ export interface TenancyOptions {
     maxConnections?: number
     /** How many databases are prepared at once by `prepareAll`. 4 if it is not said. */
     prepareAtOnce?: number
+    /**
+     * From which version on, in steps, this program works with the tenants'
+     * databases; it is also the oldest program that can use the ones it
+     * brings up to date. Say it when your latest steps only add, so nobody
+     * waits for them: tenants are served while they are prepared, and the
+     * program before keeps working during a deploy. All of them if it is not
+     * said: each step breaks what came before.
+     */
+    compatibleFrom?: number
     /** Runs after a database was brought up to date or failed to: to keep a record, or tell someone. */
     onPrepared?: (tenant: Tenant, error?: unknown) => unknown
 }
@@ -59,6 +68,8 @@ const REGISTRY: readonly Step[] = [
         created_at timestamptz NOT NULL DEFAULT now()
     )`,
     'ALTER TABLE tenancy.tenants ADD COLUMN removed_at timestamptz, ADD COLUMN backup text',
+    // What each program said about its version, so the older ones know what they can use.
+    'CREATE TABLE tenancy.versions (version integer PRIMARY KEY, compatible_from integer NOT NULL)',
 ]
 
 interface RemovedRow extends Omit<RemovedTenant, 'removedAt'> {
@@ -70,12 +81,24 @@ interface Row extends Omit<Tenant, 'state' | 'isSuspended' | 'createdAt'> {
     created_at: Date
     /** Whether PostgreSQL has its database right now. */
     is_there: boolean
+    /** The oldest program, in steps, that can use it, as said by the first one that knew its version. */
+    compatible_from: number | null
 }
 
 const toRemoved = ({ id, slug, database, backup, removed_at }: RemovedRow): RemovedTenant => ({ id, slug, database, backup, removedAt: removed_at })
 
 const COLUMNS = `id, slug, database, version, problem, is_suspended, created_at,
-    EXISTS (SELECT FROM pg_database WHERE datname = tenants.database) AS is_there`
+    EXISTS (SELECT FROM pg_database WHERE datname = tenants.database) AS is_there,
+    (SELECT compatible_from FROM tenancy.versions WHERE versions.version >= tenants.version ORDER BY versions.version LIMIT 1) AS compatible_from`
+
+/** All the steps if it is not said: each one breaks what came before. */
+function compatibleFromOf({ tenant, compatibleFrom = tenant.length }: TenancyOptions): number {
+    const oldest = Math.min(1, tenant.length)
+    if (!Number.isInteger(compatibleFrom) || compatibleFrom < oldest || compatibleFrom > tenant.length) {
+        throw new RangeError(`compatibleFrom has to be a whole number of steps, from ${oldest} to ${tenant.length}.`)
+    }
+    return compatibleFrom
+}
 
 /** One database for each tenant, and a central one that knows them all. */
 export class Tenancy {
@@ -87,24 +110,28 @@ export class Tenancy {
 
     private constructor(
         readonly connections: Connections,
-        { name, tenant, prepareAtOnce = 4, onPrepared = () => {} }: TenancyOptions,
+        { name, tenant, compatibleFrom, prepareAtOnce = 4, onPrepared = () => {} }: TenancyOptions & { compatibleFrom: number },
     ) {
-        this.#options = { name, tenant, prepareAtOnce, onPrepared }
+        this.#options = { name, tenant, compatibleFrom, prepareAtOnce, onPrepared }
     }
 
     /** Leaves the central database ready. The ones of the tenants wait for `prepareAll`, so one that fails does not stop your program. */
     static async open(options: TenancyOptions): Promise<Tenancy> {
-        const { server, name, central = [], maxConnections } = options
+        const { server, name, central = [], maxConnections, tenant } = options
+        const compatibleFrom = compatibleFromOf(options)
         const connections = new Connections(server, { limit: maxConnections })
         try {
             if (!(await databaseExists(connections, name))) await createDatabase(connections, name)
             await upgrade(connections, name, { list: 'registry', steps: REGISTRY })
             await upgrade(connections, name, { list: 'central', steps: central })
+            await inDatabase(connections, name, (db) =>
+                db.run('INSERT INTO tenancy.versions VALUES ($1, $2) ON CONFLICT (version) DO UPDATE SET compatible_from = excluded.compatible_from', tenant.length, compatibleFrom),
+            )
         } catch (error) {
             await connections.close()
             throw error
         }
-        return new Tenancy(connections, options)
+        return new Tenancy(connections, { ...options, compatibleFrom })
     }
 
     /** The name of the central database. */
@@ -171,22 +198,32 @@ export class Tenancy {
     }
 
     async #findBy(column: 'id' | 'slug', value: string): Promise<Tenant> {
-        const row = await this.central((db) => db.get<Row>(`SELECT ${COLUMNS} FROM tenancy.tenants WHERE ${column}::text = $1 AND removed_at IS NULL`, value))
-        if (!row) throw new TenancyError('not_found', `There is no tenant with ${column} "${value}".`)
-        return this.#toTenant(row)
+        return this.#toTenant(await this.#rowBy(column, value))
     }
 
-    #toTenant({ is_suspended, created_at, is_there, ...row }: Row): Tenant {
-        const latest = this.#options.tenant.length
-        const problem = row.problem ?? this.#visibleProblem(row.version, is_there)
-        const state = problem ? 'failed' : row.version === latest ? 'ready' : 'preparing'
-        return { ...row, problem, state, isSuspended: is_suspended, createdAt: created_at }
+    async #rowBy(column: 'id' | 'slug', value: string): Promise<Row> {
+        const row = await this.central((db) => db.get<Row>(`SELECT ${COLUMNS} FROM tenancy.tenants WHERE ${column}::text = $1 AND removed_at IS NULL`, value))
+        if (!row) throw new TenancyError('not_found', `There is no tenant with ${column} "${value}".`)
+        return row
+    }
+
+    #toTenant(row: Row): Tenant {
+        const { is_suspended, created_at, is_there, compatible_from, ...tenant } = row
+        const problem = tenant.problem ?? this.#visibleProblem(row)
+        const state = problem ? 'failed' : tenant.version >= this.#options.compatibleFrom ? 'ready' : 'preparing'
+        return { ...tenant, problem, state, isSuspended: is_suspended, createdAt: created_at }
     }
 
     /** What can be known without opening its database. */
-    #visibleProblem(version: number, isThere: boolean): Problem | null {
-        if (version > 0 && !isThere) return problemFor('lost')
-        return version > this.#options.tenant.length ? problemFor('too_new') : null
+    #visibleProblem(row: Row): Problem | null {
+        if (row.version > 0 && !row.is_there) return problemFor('lost')
+        return row.version > this.#options.tenant.length && !this.#isAheadButFits(row) ? problemFor('too_new') : null
+    }
+
+    /** A newer program brought it further, and said this one can still use it. */
+    #isAheadButFits({ version, compatible_from }: Row): boolean {
+        const latest = this.#options.tenant.length
+        return version > latest && (compatible_from ?? version) <= latest
     }
 
     /** Suspended tenants keep their data, but `run` refuses. False if it already was like that. */
@@ -210,7 +247,10 @@ export class Tenancy {
     }
 
     async #prepareNow(id: string): Promise<Tenant> {
-        const { version: known, database } = await this.find(id)
+        const row = await this.#rowBy('id', id)
+        // There is nothing this program can add to it.
+        if (this.#isAheadButFits(row)) return this.#toTenant(row)
+        const { version: known, database } = row
         try {
             const version = await this.#bringUpToDate(id, database, known > 0)
             const changed = await this.central((db) =>

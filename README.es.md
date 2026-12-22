@@ -61,11 +61,25 @@ Para probarlo solo hace falta tener PostgreSQL instalado: clona este repositorio
 
 El trabajo recibe un `db` con `all(sql, ...valores)`, `get(sql, ...valores)`, `run(sql, ...valores)` y el `client` de [pg](https://node-postgres.com).
 
-Otras opciones: `maxConnections` (60), `prepareAtOnce` (4) y `onPrepared(cliente, error?)`, para dejar registro o avisar a alguien.
+Otras opciones: `maxConnections` (60), `prepareAtOnce` (4), `onPrepared(cliente, error?)` para dejar registro o avisar a alguien, y `compatibleFrom`, que se explica abajo.
 
 Lo que se rechaza es un `TenancyError` con su `code`: `busy`, `not_found`, `slug_taken`, `slug_changed`, `slug_invalid`, `suspended`, `not_ready`, `not_suspended`, `not_lost` o `no_backup`. Un `problem` tiene `code`: `lost`, `foreign`, `occupied`, `too_new` o `failed`; este último trae en `cause` el código de PostgreSQL.
 
 Para tus pruebas, `startPostgres(carpeta)` de `ikootenant/testing` levanta un PostgreSQL desechable. Necesita `initdb` y `pg_ctl`, en Mac o Linux.
+
+## Desplegar sin cortes
+
+Si no se dice nada, cada paso rompe lo anterior: después de desplegar, un cliente queda `preparing` hasta que `prepareAll` llega a él, y la versión anterior de tu programa rechaza las bases que la nueva actualizó (`too_new`).
+
+Cuando tus últimos pasos solo agregan (una tabla, una columna con valor por defecto) y tu código nuevo funciona sin ellos, di desde qué versión funciona:
+
+```js
+const tenancy = await Tenancy.open({ …, tenant: [paso1, paso2, paso3], compatibleFrom: 2 })
+```
+
+Así, los clientes con 2 o 3 pasos están `ready` mientras se ponen al día, y el programa que conocía 2 pasos sigue funcionando con las bases que este lleva a 3. Queda anotado en la base central, y el programa anterior se entera solo.
+
+Para quitar algo, en dos despliegues: primero se deja de usar, y después se quita en un paso que no es compatible con la versión que todavía lo usaba.
 
 ## Conviene saber
 
