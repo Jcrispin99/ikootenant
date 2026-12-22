@@ -4,6 +4,10 @@ Una base PostgreSQL por cliente, para Node. Inspirado en [Tenancy for Laravel](h
 
 [In English](README.md)
 
+```bash
+npm install github:Jcrispin99/saas-node
+```
+
 Crea una base para cada cliente, las mantiene todas al día, reparte entre ellas un número limitado de conexiones y cuida que nunca se abra una por otra. No depende de ningún framework web: tú le dices qué cliente es y te da su base.
 
 > Versión 0.1: la usa un proyecto real, pero la forma de usarla todavía puede cambiar.
@@ -25,7 +29,7 @@ await tenancy.run(acme, (db) => db.all('SELECT * FROM ventas'))  // una transacc
 const cliente = await tenancy.findBySlug(slugFromHost(request.headers.host, 'ejemplo.com') ?? '')
 ```
 
-Para probarlo solo hace falta tener PostgreSQL instalado: `npm install && npm run example`.
+Para probarlo solo hace falta tener PostgreSQL instalado: clona este repositorio y corre `npm install && npm run example`.
 
 ## De qué se encarga
 

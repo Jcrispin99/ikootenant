@@ -4,6 +4,8 @@
     "description": "One PostgreSQL database per tenant for Node: creates them, keeps them up to date, shares the connections and never mixes them up.",
     "keywords": ["postgres", "multitenancy", "multi-tenant", "tenancy", "saas", "database-per-tenant", "migrations"],
     "license": "MIT",
+    "repository": { "type": "git", "url": "git+https://github.com/Jcrispin99/saas-node.git" },
+    "homepage": "https://github.com/Jcrispin99/saas-node#readme",
     "private": true,
     "type": "module",
     "engines": { "node": ">=22" },
@@ -14,7 +16,7 @@
     "files": ["dist", "README.es.md"],
     "scripts": {
         "build": "rm -rf dist && tsc -p tsconfig.build.json",
-        "prepack": "npm run build",
+        "prepare": "npm run build",
         "test": "vitest run",
         "types": "tsc -p . --noEmit",
         "coverage": "vitest run --coverage",

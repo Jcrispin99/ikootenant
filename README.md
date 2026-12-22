@@ -4,6 +4,10 @@ One PostgreSQL database per tenant, for Node. Inspired by [Tenancy for Laravel](
 
 [En español](README.es.md)
 
+```bash
+npm install github:Jcrispin99/saas-node
+```
+
 It creates a database for each of your clients, keeps them all up to date, shares a limited number of connections among them, and makes sure one is never opened as another. It does not know about web frameworks: you tell it which tenant, it gives you their database.
 
 > Version 0.1: it is used by one real project, but the API may still change.
@@ -25,7 +29,7 @@ await tenancy.run(acme, (db) => db.all('SELECT * FROM sales')) // a transaction 
 const tenant = await tenancy.findBySlug(slugFromHost(request.headers.host, 'example.com') ?? '')
 ```
 
-Try it with nothing but PostgreSQL installed: `npm install && npm run example`.
+Try it with nothing but PostgreSQL installed: clone this repository, then `npm install && npm run example`.
 
 ## What it takes care of
 
